@@ -41,16 +41,8 @@ import {
   AreaChart,
   Area,
 } from 'recharts';
-import { ItemRow, ProductData, DashboardData } from './types';
-import {
-  googleSignIn,
-  logout,
-  initAuth,
-  fetchSpreadsheetValues,
-  getSampleDashboardData,
-  auth
-} from './utils/googleSheets';
-import { User } from 'firebase/auth';
+import { ItemRow, ProductData } from './types';
+import { getSampleDashboardData } from './utils/googleSheets';
 
 // Theme Colors for Recharts
 const COLOR_PALETTE = ['#0f172a', '#059669', '#3b82f6', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6'];
@@ -70,8 +62,7 @@ export default function App() {
   // Connection and API States
   const [spreadsheetId, setSpreadsheetId] = useState('13eHUtwcUhKGyYLHjvM_ilvA85FFmHQFMhOrfyI8bBPQ');
   const [sheetName, setSheetName] = useState('X11-001 (tanpa pp)');
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [gid, setGid] = useState('1759278096');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isDemo, setIsDemo] = useState(true);
@@ -91,100 +82,52 @@ export default function App() {
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'items' | 'analytics' | 'simulation'>('overview');
 
-  // Load Initial Mock Data
+  // Load Initial Live Data from Server API
   useEffect(() => {
-    const mock = getSampleDashboardData();
-    setItems(mock.items);
-    setProducts(mock.products);
-    const now = new Date();
-    setLastUpdated(now.toLocaleTimeString() + ' ' + now.toLocaleDateString());
-    setIsDemo(true);
-
-    // Initialize Firebase Auth
-    const unsubscribe = initAuth(
-      (currentUser, accessToken) => {
-        setUser(currentUser);
-        setToken(accessToken);
-        setIsDemo(false);
-        // Automatically attempt fetching live data upon success
-        loadLiveData(spreadsheetId, sheetName, accessToken);
-      },
-      () => {
-        setUser(null);
-        setToken(null);
-      }
-    );
-
-    return () => unsubscribe();
+    fetchDirectStockData(false);
   }, []);
 
-  // Fetch Live Data
-  const loadLiveData = async (sId: string, sName: string, authToken: string) => {
+  // Fetch Live Data Directly from backend without OAuth
+  const fetchDirectStockData = async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchSpreadsheetValues(sId, sName, authToken);
-      setItems(data.items);
-      setProducts(data.products);
-      const now = new Date();
-      setLastUpdated(now.toLocaleTimeString() + ' ' + now.toLocaleDateString());
-      setIsDemo(false);
+      const url = `/api/stock-data?spreadsheetId=${encodeURIComponent(spreadsheetId)}&gid=${encodeURIComponent(gid)}${forceRefresh ? '&refresh=true' : ''}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Gagal memuat data dari server: ${res.statusText}`);
+      }
+      const data = await res.json();
+      if (data.success) {
+        setItems(data.items);
+        setProducts(data.products);
+        const date = new Date(data.lastUpdated);
+        setLastUpdated(date.toLocaleTimeString() + ' ' + date.toLocaleDateString());
+        setIsDemo(false);
+      } else {
+        throw new Error(data.error || 'Gagal terhubung ke Google Sheet.');
+      }
     } catch (err: any) {
-      console.error(err);
-      setError(err?.message || 'Gagal memuat data dari spreadsheet. Pastikan spreadsheet ID dan nama sheet benar.');
-      // Keep sample data if fetch fails, but alert user
+      console.error("Direct fetch error:", err);
+      setError(err.message || (lang === 'id' 
+        ? 'Gagal sinkronisasi otomatis dari Google Sheet. Menggunakan data cadangan offline.' 
+        : 'Failed to auto-sync from Google Sheets. Utilizing offline fallback data.'));
+      
+      // Fallback to gorgeous sample data
+      const mock = getSampleDashboardData();
+      setItems(mock.items);
+      setProducts(mock.products);
+      const now = new Date();
+      setLastUpdated(now.toLocaleTimeString() + ' ' + now.toLocaleDateString() + ' (Offline Fallback)');
+      setIsDemo(true);
     } finally {
       setLoading(false);
     }
   };
 
-  // Login handler
-  const handleConnect = async () => {
-    setError(null);
-    try {
-      setLoading(true);
-      const res = await googleSignIn();
-      if (res) {
-        setUser(res.user);
-        setToken(res.accessToken);
-        await loadLiveData(spreadsheetId, sheetName, res.accessToken);
-      }
-    } catch (err: any) {
-      setError(err?.message || 'Login gagal');
-      setLoading(false);
-    }
-  };
-
-  // Logout handler
-  const handleDisconnect = async () => {
-    await logout();
-    setUser(null);
-    setToken(null);
-    // Fallback to sample data
-    const mock = getSampleDashboardData();
-    setItems(mock.items);
-    setProducts(mock.products);
-    const now = new Date();
-    setLastUpdated(now.toLocaleTimeString() + ' ' + now.toLocaleDateString());
-    setIsDemo(true);
-  };
-
   // Manual Refresh Handler
   const handleRefresh = async () => {
-    if (isDemo || !token) {
-      // Just regenerate sample slightly or keep it
-      setLoading(true);
-      setTimeout(() => {
-        const mock = getSampleDashboardData();
-        setItems(mock.items);
-        setProducts(mock.products);
-        const now = new Date();
-        setLastUpdated(now.toLocaleTimeString() + ' ' + now.toLocaleDateString());
-        setLoading(false);
-      }, 600);
-    } else {
-      await loadLiveData(spreadsheetId, sheetName, token);
-    }
+    await fetchDirectStockData(true);
   };
 
   // Dictionary for Bilingual text
@@ -489,106 +432,122 @@ export default function App() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6">
-        {/* Google Sheets Connection Panel */}
+        {/* Google Sheets Direct Connection Panel */}
         <section className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 mb-6 print:hidden">
-          <div className="flex flex-col lg:flex-row gap-5 items-stretch lg:items-center justify-between">
+          <div className="flex flex-col lg:flex-row gap-5 items-stretch lg:items-center justify-between pb-4 border-b border-slate-100">
             <div className="flex-1">
-              <h3 className="text-base font-bold text-slate-800 flex items-center gap-2 mb-2">
+              <h3 className="text-base font-bold text-slate-800 flex items-center gap-2 mb-1.5">
                 <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
-                <span>Google Sheets Live Sync Engine</span>
+                <span>Google Sheets Live Data Engine</span>
               </h3>
               <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
                 {lang === 'id' 
-                  ? 'Gunakan akun Google Anda untuk mensinkronisasi data langsung dari sheet produksi. Aplikasi ini membutuhkan izin akses baca agar dashboard dapat diperbarui secara otomatis.'
-                  : 'Authenticate with your Google account to fetch real-time production schedules directly. Read-only permissions are securely managed.'}
+                  ? 'Data dimuat langsung secara real-time dari Google Sheet pabrik tanpa login Gmail. Cukup bagikan Google Sheet Anda dengan akses "Siapa saja yang memiliki link dapat melihat".'
+                  : 'Data is loaded directly in real-time from the factory Google Sheet without login. Simply share your Google Sheet with "Anyone with the link can view" access.'}
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3 items-end sm:items-center">
-              <div className="w-full sm:w-64">
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Spreadsheet ID</label>
-                <input
-                  type="text"
-                  value={spreadsheetId}
-                  onChange={(e) => setSpreadsheetId(e.target.value)}
-                  placeholder="Masukkan Spreadsheet ID..."
-                  className="w-full text-xs font-mono px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
-                />
-              </div>
-
-              <div className="w-full sm:w-44">
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Sheet Tab Name</label>
-                <input
-                  type="text"
-                  value={sheetName}
-                  onChange={(e) => setSheetName(e.target.value)}
-                  placeholder="Nama Tab Sheet..."
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
-                />
-              </div>
-
-              {user ? (
-                <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                  <button
-                    onClick={handleRefresh}
-                    disabled={loading}
-                    className="flex-1 sm:flex-none px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border border-slate-200 transition"
-                  >
-                    Sync Live Data
-                  </button>
-                  <button
-                    onClick={handleDisconnect}
-                    className="flex-1 sm:flex-none px-4 py-2 bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold rounded-lg border border-rose-200 flex items-center justify-center gap-1.5 transition"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>{t.disconnect}</span>
-                  </button>
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="bg-slate-50 px-3.5 py-1.5 rounded-lg border border-slate-100 flex items-center gap-2">
+                <div className={`w-2 h-2 rounded-full ${isDemo ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500 animate-pulse'}`}></div>
+                <div className="text-left">
+                  <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-0.5">
+                    {lang === 'id' ? 'Status Koneksi' : 'Connection Status'}
+                  </div>
+                  <div className="text-xs font-bold text-slate-700 leading-none">
+                    {isDemo 
+                      ? (lang === 'id' ? 'Offline Fallback (Demo)' : 'Offline Fallback (Demo)') 
+                      : (lang === 'id' ? 'Terhubung Langsung' : 'Directly Connected')}
+                  </div>
                 </div>
-              ) : (
-                <button
-                  onClick={handleConnect}
-                  disabled={loading}
-                  className="w-full sm:w-auto px-5 py-2 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-lg border border-slate-300 shadow-sm flex items-center justify-center gap-2 transition"
-                >
-                  <svg className="h-4 w-4" viewBox="0 0 24 24">
-                    <path
-                      fill="#EA4335"
-                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                    />
-                    <path
-                      fill="#4285F4"
-                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                    />
-                  </svg>
-                  <span>{t.connect}</span>
-                </button>
-              )}
+              </div>
+
+              <div className="bg-slate-50 px-3.5 py-1.5 rounded-lg border border-slate-100 flex items-center gap-2">
+                <Database className="h-3.5 w-3.5 text-emerald-600" />
+                <div className="text-left">
+                  <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-0.5">
+                    {lang === 'id' ? 'Sinkronisasi Terakhir' : 'Last Sync'}
+                  </div>
+                  <div className="text-xs font-mono font-bold text-slate-700 leading-none">
+                    {lastUpdated || '-'}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          {/* Feedback message */}
-          {error && (
-            <div className="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
+          {/* Configuration Inputs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4 items-end">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Spreadsheet ID</label>
+              <input
+                type="text"
+                value={spreadsheetId}
+                onChange={(e) => setSpreadsheetId(e.target.value)}
+                placeholder="Masukkan Spreadsheet ID..."
+                className="w-full text-xs font-mono px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent bg-slate-50/50"
+              />
             </div>
-          )}
 
-          {user && !error && (
-            <div className="mt-4 flex items-center justify-between text-xs text-slate-500 border-t border-slate-100 pt-3">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>{lang === 'id' ? 'Tersinkronisasi sebagai' : 'Synchronized as'} <strong>{user.email}</strong></span>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">GID (Tab ID)</label>
+              <input
+                type="text"
+                value={gid}
+                onChange={(e) => setGid(e.target.value)}
+                placeholder="Contoh: 1759278096"
+                className="w-full text-xs font-mono px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent bg-slate-50/50"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Nama Tab Sheet</label>
+              <input
+                type="text"
+                value={sheetName}
+                onChange={(e) => setSheetName(e.target.value)}
+                placeholder="Nama Tab..."
+                className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent bg-slate-50/50"
+              />
+            </div>
+
+            <button
+              onClick={() => fetchDirectStockData(true)}
+              disabled={loading}
+              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-300 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 shadow-sm transition h-[34px] w-full"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{loading ? (lang === 'id' ? 'Memuat...' : 'Loading...') : (lang === 'id' ? 'Hubungkan & Sinkronkan' : 'Connect & Sync')}</span>
+            </button>
+          </div>
+
+          {/* Feedback or offline warning message */}
+          {error && (
+            <div className="mt-4 p-4 bg-rose-50 border border-rose-100 rounded-xl">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <h4 className="text-xs font-bold text-rose-800 mb-1">
+                    {lang === 'id' ? 'Gagal Menghubungkan Google Sheet' : 'Google Sheets Connection Error'}
+                  </h4>
+                  <p className="text-xs text-rose-700 leading-relaxed font-mono bg-white/60 p-2 rounded border border-rose-100 mb-3">{error}</p>
+                  
+                  {/* Tutorial to Share the Google Sheet */}
+                  <div className="bg-white/80 border border-rose-100 p-3.5 rounded-lg text-slate-600">
+                    <h5 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-2">
+                      <CheckCircle className="h-4 w-4 text-emerald-500" />
+                      <span>Cara Mengaktifkan Akses Langsung (Tanpa Login):</span>
+                    </h5>
+                    <ol className="list-decimal list-inside text-[11px] space-y-1.5 leading-relaxed">
+                      <li>Buka dokumen <strong>Google Sheet</strong> Anda.</li>
+                      <li>Klik tombol <strong className="text-blue-600">Bagikan (Share)</strong> berwarna biru di kanan atas.</li>
+                      <li>Di bagian bawah, ubah Akses Umum (General Access) dari <strong>Dibatasi (Restricted)</strong> menjadi <strong>Siapa saja yang memiliki link dapat melihat (Anyone with the link can view)</strong>.</li>
+                      <li>Klik <strong className="text-slate-700">Selesai (Done)</strong>.</li>
+                      <li>Kembali ke halaman ini dan klik tombol <strong className="text-emerald-700">Hubungkan & Sinkronkan</strong> di atas!</li>
+                    </ol>
+                  </div>
+                </div>
               </div>
-              <span className="font-mono text-[10px]">{t.lastSync}: {lastUpdated}</span>
             </div>
           )}
         </section>
