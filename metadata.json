@@ -1,0 +1,6 @@
+{
+  "name": "X11-001 Stock & Batch Controller",
+  "description": "Dashboard Kontrol Stok Real-Time Pabrik dan Simulasi Batch dari Google Sheets",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
